@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Tiro AR</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;touch-action:none}
+html,body{width:100%;height:100%;overflow:hidden;background:#000;color:#fff;font-family:-apple-system,sans-serif}
+#mundo{position:fixed;inset:0}
+video,canvas{position:fixed;inset:0;width:100%;height:100%}
+video{object-fit:cover;transition:transform .15s}
+button{border:2px solid #fff8;border-radius:40px;background:#0009;color:#fff;font:bold 15px -apple-system,sans-serif;pointer-events:auto}
+#hud{position:fixed;inset:0;pointer-events:none;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+#fogo{position:absolute;right:max(30px,env(safe-area-inset-right));bottom:30px;width:96px;height:96px;background:#d22c;font-size:17px}
+#granada,#recarga,#zoom{position:absolute;width:68px;height:68px;font-size:12px}
+#granada{right:max(145px,env(safe-area-inset-right));bottom:22px}
+#recarga{right:max(30px,env(safe-area-inset-right));bottom:145px}
+#zoom{right:max(145px,env(safe-area-inset-right));bottom:110px;display:none}
+#armas{position:absolute;left:max(16px,env(safe-area-inset-left));bottom:18px;display:flex;gap:8px}
+#armas button{padding:10px 14px}
+#armas .sel{background:#fff;color:#000}
+#info{position:absolute;left:max(16px,env(safe-area-inset-left));top:12px;font-weight:bold;text-shadow:0 1px 4px #000;line-height:1.6}
+.barra{width:180px;height:12px;border:1px solid #fff;border-radius:6px;overflow:hidden;background:#0007}
+.barra i{display:block;height:100%;width:100%;transition:width .2s}
+#testar{position:absolute;right:max(16px,env(safe-area-inset-right));top:12px;padding:8px 12px;font-size:12px}
+#aviso{position:absolute;left:0;right:0;top:22%;text-align:center;font-size:28px;font-weight:900;text-shadow:0 2px 8px #000}
+#inicio{position:fixed;inset:0;display:flex;flex-direction:column;gap:16px;align-items:center;justify-content:center;background:#111;text-align:center;padding:24px}
+#inicio button{padding:16px 40px;font-size:19px;background:#d22}
+</style>
+</head>
+<body>
+<div id="mundo"><video id="video" autoplay playsinline muted></video><canvas id="tela"></canvas></div>
+<div id="hud">
+  <div id="info">
+    VOCÊ <div class="barra"><i id="vida" style="background:#3c6"></i></div>
+    ALVO <div class="barra"><i id="alvo" style="background:#e33"></i></div>
+    <span id="municao"></span><br><span id="estado"></span>
+  </div>
+  <button id="testar">Testar dano</button>
+  <div id="aviso"></div>
+  <div id="armas"></div>
+  <button id="zoom">ZOOM</button>
+  <button id="recarga">RECARGA</button>
+  <button id="granada">GRANADA<br><b id="ng">2</b></button>
+  <button id="fogo">ATIRAR</button>
+</div>
+<div id="inicio">
+  <h1>Tiro AR</h1>
+  <p>Deite o iPhone e permita o uso da câmera.<br>Ligue o volume e desative o modo silencioso.</p>
+  <button id="comecar">COMEÇAR</button>
+  <p id="erro"></p>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const video = $('video'), tela = $('tela'), g = tela.getContext('2d');
+const ARMAS = [
+  {nome:'Pistola',     dano:20, pente:12, reserva:36, intervalo:300,  recarga:1200, auto:false, espalha:0},
+  {nome:'Metralhadora',dano:8,  pente:30, reserva:90, intervalo:100,  recarga:2000, auto:true,  espalha:.025},
+  {nome:'Rifle',       dano:80, pente:5,  reserva:10, intervalo:1400, recarga:2500, auto:false, espalha:0},
+];
+ARMAS.forEach(a => { a.balas = a.pente; a.total = a.reserva; });
+
+let atual = 0, vida = 100, vidaAlvo = 100, granadas = 2;
+let pessoas = [], detector = null, ultimoTiro = 0, recarregando = 0, apertando = false;
+let zoom = false, recuo = 0, flash = 0, dor = 0, tremor = 0, marcas = [], explosao = 0, audio;
+
+/* ---------- sons (gerados pelo próprio navegador) ---------- */
+function ruido(dur, freq, vol){
+  if(!audio) return;
+  const n = audio.sampleRate*dur, buf = audio.createBuffer(1,n,audio.sampleRate), d = buf.getChannelData(0);
+  for(let i=0;i<n;i++) d[i] = (Math.random()*2-1)*Math.pow(1-i/n,3);
+  const s = audio.createBufferSource(), f = audio.createBiquadFilter(), v = audio.createGain();
+  s.buffer = buf; f.type = 'lowpass'; f.frequency.value = freq; v.gain.value = vol;
+  s.connect(f).connect(v).connect(audio.destination); s.start();
+}
+function bip(freq, dur=.08, vol=.25){
+  if(!audio) return;
+  const o = audio.createOscillator(), v = audio.createGain();
+  o.type = 'square'; o.frequency.value = freq; v.gain.value = vol;
+  v.gain.exponentialRampToValueAtTime(.001, audio.currentTime+dur);
+  o.connect(v).connect(audio.destination); o.start(); o.stop(audio.currentTime+dur);
+}
+
+/* ---------- início ---------- */
+$('comecar').onclick = async () => {
+  $('erro').textContent = 'Abrindo câmera...';
+  try{
+    audio = new (window.AudioContext||window.webkitAudioContext)(); audio.resume();
+    video.srcObject = await navigator.mediaDevices.getUserMedia({
+      video:{facingMode:'environment', width:{ideal:1280}, height:{ideal:720}}, audio:false});
+    await video.play();
+  }catch(e){ $('erro').textContent = 'Câmera não abriu: ' + e.message; return; }
+  $('inicio').style.display = 'none';
+  carregarDetector();
+};
+
+async function carregarDetector(){
+  $('estado').textContent = 'Carregando detector...';
+  try{
+    const base = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+    const v = await import(base + '/vision_bundle.mjs');
+    const arq = await v.FilesetResolver.forVisionTasks(base + '/wasm');
+    detector = await v.PoseLandmarker.createFromOptions(arq,{
+      baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task'},
+      runningMode:'VIDEO', numPoses:3});
+    $('estado').textContent = '';
+    detectar();
+  }catch(e){ $('estado').textContent = 'Detector falhou: ' + e.message; }
+}
+
+/* ---------- detecção de pessoas ---------- */
+function detectar(){
+  if(video.readyState >= 2){
+    const r = detector.detectForVideo(video, performance.now());
+    pessoas = r.landmarks.map(p => {
+      const visivel = i => p[i].visibility > .4;
+      const tronco = [11,12,23,24].filter(visivel).map(i => p[i]);
+      if(tronco.length < 2) return null;
+      const xs = tronco.map(q=>q.x), ys = tronco.map(q=>q.y);
+      const ombros = Math.hypot((p[11].x-p[12].x)*video.videoWidth, (p[11].y-p[12].y)*video.videoHeight);
+      const larg = Math.max(ombros / video.videoWidth, .05);
+      const cx = (Math.min(...xs)+Math.max(...xs))/2;
+      return {
+        tronco:{x1:Math.min(cx-larg*.55,...xs), x2:Math.max(cx+larg*.55,...xs),
+                y1:Math.min(...ys), y2:Math.max(Math.max(...ys), Math.min(...ys)+larg*1.6*video.videoWidth/video.videoHeight)},
+        cabeca: visivel(0) ? {x:p[0].x, y:p[0].y, r:larg*.35} : null
+      };
+    }).filter(Boolean);
+  }
+  setTimeout(detectar, 70);
+}
+
+/* posição na imagem da câmera (0 a 1) -> posição na tela, considerando corte e zoom */
+function paraTela(x,y){
+  const vw = video.videoWidth||16, vh = video.videoHeight||9;
+  const s = Math.max(innerWidth/vw, innerHeight/vh) * (zoom?2.5:1);
+  return {x: innerWidth/2 + (x-.5)*vw*s, y: innerHeight/2 + (y-.5)*vh*s, s};
+}
+
+/* o que está no ponto (px, py) da tela */
+function acertou(px,py){
+  for(const p of pessoas){
+    if(p.cabeca){
+      const c = paraTela(p.cabeca.x, p.cabeca.y);
+      if(Math.hypot(px-c.x, py-c.y) < p.cabeca.r*(video.videoWidth||16)*c.s) return 'cabeca';
+    }
+    const a = paraTela(p.tronco.x1,p.tronco.y1), b = paraTela(p.tronco.x2,p.tronco.y2);
+    if(px>a.x && px<b.x && py>a.y && py<b.y) return 'corpo';
+  }
+  return null;
+}
+
+/* ---------- armas ---------- */
+function atirar(){
+  const a = ARMAS[atual], agora = performance.now();
+  if(recarregando || agora-ultimoTiro < a.intervalo) return;
+  if(a.balas <= 0){ bip(180); ultimoTiro = agora; aviso(a.total ? 'RECARREGUE' : 'SEM MUNIÇÃO'); return; }
+  a.balas--; ultimoTiro = agora; recuo = 1; flash = 1;
+  ruido(atual===2?.45:.15, atual===2?1800:3500, atual===1?.35:.7);
+  const m = Math.min(innerWidth,innerHeight);
+  const px = innerWidth/2 + (Math.random()-.5)*a.espalha*m*2;
+  const py = innerHeight/2 + (Math.random()-.5)*a.espalha*m*2;
+  const onde = acertou(px,py);
+  if(onde) causarDano(onde==='cabeca' ? Math.round(a.dano*1.5) : a.dano, px, py, onde==='cabeca');
+  hud();
+}
+
+function causarDano(d, x, y, cabeca){
+  vidaAlvo = Math.max(0, vidaAlvo-d);
+  marcas.push({x, y, t:1, txt:'-'+d+(cabeca?' CABEÇA!':'')});
+  bip(cabeca?1500:1000, .06);
+  if(!vidaAlvo){ aviso('ALVO ELIMINADO'); setTimeout(()=>{ vidaAlvo=100; hud(); }, 2000); }
+  hud();
+}
+
+function recarregar(){
+  const a = ARMAS[atual];
+  if(recarregando || a.balas===a.pente || !a.total) return;
+  aviso('RECARREGANDO...', a.recarga); bip(400);
+  recarregando = setTimeout(() => {
+    const n = Math.min(a.pente-a.balas, a.total);
+    a.balas += n; a.total -= n; recarregando = 0; bip(700); hud();
+  }, a.recarga);
+}
+
+function trocar(i){
+  clearTimeout(recarregando); recarregando = 0; apertando = false;
+  atual = i; zoom = false; aviso(''); hud();
+}
+
+/* ---------- granada ---------- */
+function lancarGranada(){
+  if(!granadas) return;
+  granadas--; hud(); let s = 3;
+  const conta = () => {
+    if(s){ aviso('GRANADA ' + s); bip(900,.12,.4); s--; setTimeout(conta,1000); return; }
+    aviso(''); explosao = 1; tremor = 1; ruido(1.2, 500, 1);
+    const m = Math.min(innerWidth,innerHeight);
+    let melhor = 0;
+    for(const p of pessoas){
+      const c = paraTela((p.tronco.x1+p.tronco.x2)/2, (p.tronco.y1+p.tronco.y2)/2);
+      const dist = Math.hypot(c.x-innerWidth/2, c.y-innerHeight/2)/m;
+      melhor = Math.max(melhor, Math.round(60*Math.max(0,1-dist*.7)));
+    }
+    if(melhor) causarDano(melhor, innerWidth/2, innerHeight/2);
+  };
+  conta();
+}
+
+/* ---------- levar dano (na etapa 3 virá do outro jogador) ---------- */
+function levarDano(d){
+  vida = Math.max(0, vida-d); dor = 1; tremor = 1; ruido(.25,900,.8); bip(120,.2,.4);
+  if(!vida){ aviso('VOCÊ CAIU'); setTimeout(()=>{ vida=100; hud(); }, 3000); }
+  hud();
+}
+
+/* ---------- interface ---------- */
+let relogio;
+function aviso(t, ms=1100){ $('aviso').textContent = t; clearTimeout(relogio); if(t) relogio = setTimeout(()=>$('aviso').textContent='', ms); }
+function hud(){
+  const a = ARMAS[atual];
+  $('municao').textContent = a.nome + ': ' + a.balas + ' / ' + a.total;
+  $('vida').style.width = vida+'%'; $('alvo').style.width = vidaAlvo+'%';
+  $('ng').textContent = granadas;
+  $('zoom').style.display = atual===2 ? 'block' : 'none';
+  video.style.transform = zoom ? 'scale(2.5)' : 'none';
+  [...$('armas').children].forEach((b,i)=>b.className = i===atual?'sel':'');
+}
+ARMAS.forEach((a,i)=>{ const b = document.createElement('button'); b.textContent = a.nome; b.onpointerdown = ()=>trocar(i); $('armas').appendChild(b); });
+$('fogo').onpointerdown = e => { $('fogo').setPointerCapture(e.pointerId); apertando = true; atirar(); };
+$('fogo').onpointerup = $('fogo').onpointercancel = () => apertando = false;
+$('recarga').onpointerdown = recarregar;
+$('granada').onpointerdown = lancarGranada;
+$('zoom').onpointerdown = () => { zoom = !zoom; hud(); };
+$('testar').onpointerdown = () => levarDano(20);
+document.addEventListener('touchmove', e=>e.preventDefault(), {passive:false});
+
+/* ---------- desenho ---------- */
+function caixa(x,y,w,h,r,cor){ g.fillStyle=cor; g.beginPath(); g.roundRect(x,y,w,h,r); g.fill(); }
+function desenharArma(W,H){
+  const e = H/400;
+  g.save(); g.translate(W*.6 + recuo*14*e, H + recuo*22*e); g.scale(e,e); g.rotate(-.04*recuo);
+  g.translate(0,-10); g.transform(1,0,-.25,1,0,0);
+  if(atual===0){
+    caixa(-22,-95,44,110,8,'#24272c'); caixa(-28,-150,56,70,8,'#4a5059');
+    caixa(-18,-146,36,62,4,'#6b727d'); caixa(-4,-160,8,12,2,'#222');
+  }else if(atual===1){
+    caixa(-34,-120,68,140,10,'#2c3128'); caixa(-22,-190,44,80,6,'#4b5343');
+    caixa(-9,-235,18,55,4,'#23261f'); caixa(-70,-95,38,75,6,'#1d201a'); caixa(-6,-205,12,18,3,'#999');
+  }else{
+    caixa(-30,-110,60,130,12,'#5a4330'); caixa(-14,-250,28,150,6,'#2b2b2e');
+    caixa(-20,-170,40,70,18,'#111'); caixa(-9,-266,18,22,3,'#000');
+  }
+  if(flash>.4){
+    const y = [-175,-250,-280][atual];
+    g.fillStyle='#ffd24a'; g.beginPath();
+    for(let i=0;i<16;i++){ const r = i%2?14:45*flash, a=i*Math.PI/8; g.lineTo(Math.cos(a)*r, y+Math.sin(a)*r); }
+    g.fill();
+  }
+  g.restore();
+}
+
+function desenhar(){
+  const dpr = devicePixelRatio||1, W = innerWidth, H = innerHeight;
+  if(tela.width!==Math.round(W*dpr) || tela.height!==Math.round(H*dpr)){ tela.width=W*dpr; tela.height=H*dpr; }
+  g.setTransform(dpr,0,0,dpr,0,0); g.clearRect(0,0,W,H);
+  if(apertando && ARMAS[atual].auto) atirar();
+
+  if(zoom){ /* luneta */
+    g.fillStyle='#000'; g.beginPath(); g.rect(0,0,W,H); g.arc(W/2,H/2,H*.46,0,7,true); g.fill();
+    g.strokeStyle='#000'; g.lineWidth=2; g.beginPath(); g.moveTo(W/2,0); g.lineTo(W/2,H); g.moveTo(0,H/2); g.lineTo(W,H/2); g.stroke();
+  }else desenharArma(W,H);
+
+  const mira = acertou(W/2,H/2);
+  g.strokeStyle = mira ? '#f33' : '#fff'; g.lineWidth = 3;
+  g.beginPath(); g.arc(W/2,H/2,14+recuo*8,0,7); g.stroke();
+  g.fillStyle = g.strokeStyle; g.fillRect(W/2-2,H/2-2,4,4);
+
+  marcas.forEach(m => {
+    g.globalAlpha = Math.max(0,m.t); g.strokeStyle='#fff'; g.lineWidth=4;
+    g.beginPath();
+    for(const [sx,sy] of [[1,1],[1,-1],[-1,1],[-1,-1]]){ g.moveTo(m.x+sx*7,m.y+sy*7); g.lineTo(m.x+sx*17,m.y+sy*17); }
+    g.stroke();
+    for(let i=0;i<8;i++){ const a=i*.8, r=(1-m.t)*60+12; caixa(m.x+Math.cos(a)*r, m.y+Math.sin(a)*r,5,5,2,'#fc3'); }
+    g.fillStyle='#fc3'; g.font='bold 24px sans-serif'; g.textAlign='center';
+    g.fillText(m.txt, m.x, m.y-25-(1-m.t)*50); m.t -= .03; g.globalAlpha = 1;
+  });
+  marcas = marcas.filter(m=>m.t>0);
+
+  const fraco = vida<=40 ? .35 : 0, v = Math.max(dor, fraco);
+  if(v){
+    const gr = g.createRadialGradient(W/2,H/2,H*.2,W/2,H/2,W*.65);
+    gr.addColorStop(0,`rgba(220,0,0,${v*.15})`); gr.addColorStop(1,`rgba(220,0,0,${v*.85})`);
+    g.fillStyle=gr; g.fillRect(0,0,W,H);
+  }
+  if(explosao){ g.fillStyle=`rgba(255,150,40,${explosao})`; g.fillRect(0,0,W,H); }
+
+  $('mundo').style.transform = tremor ? `translate(${(Math.random()-.5)*24*tremor}px,${(Math.random()-.5)*24*tremor}px)` : '';
+  recuo = Math.max(0,recuo-.12); flash = Math.max(0,flash-.25); dor = Math.max(0,dor-.03);
+  tremor = Math.max(0,tremor-.05); explosao = Math.max(0,explosao-.03);
+  requestAnimationFrame(desenhar);
+}
+hud(); desenhar();
+</script>
+</body>
+</html>
