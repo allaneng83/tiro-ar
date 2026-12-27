@@ -88,6 +88,7 @@ function bip(freq, dur=.08, vol=.25){
 $('comecar').onclick = async () => {
   $('erro').textContent = 'Abrindo câmera...';
   try{
+    try{ navigator.audioSession.type = 'playback'; }catch(e){}
     audio = new (window.AudioContext||window.webkitAudioContext)(); audio.resume();
     video.srcObject = await navigator.mediaDevices.getUserMedia({
       video:{facingMode:'environment', width:{ideal:1280}, height:{ideal:720}}, audio:false});
@@ -192,22 +193,29 @@ function trocar(i){
 }
 
 /* ---------- granada ---------- */
+let miraGranada = false, voo = null, chao = null, bipsFeitos = 0;
+const ALTURA_ARCO = .32; // altura do arco em fração da tela
+function origemGranada(){ return {x: innerWidth*.82, y: innerHeight*.92}; }
+function raioExplosao(){ return Math.min(innerWidth,innerHeight)*.2; }
+/* ponto da trajetória em parábola, t de 0 a 1 */
+function pontoArco(S, T, t){
+  const h = ALTURA_ARCO*innerHeight;
+  return {x: S.x+(T.x-S.x)*t, y: S.y+(T.y-S.y)*t - 4*h*t*(1-t)};
+}
 function lancarGranada(){
-  if(!granadas) return;
-  granadas--; hud(); let s = 3;
-  const conta = () => {
-    if(s){ aviso('GRANADA ' + s); bip(900,.12,.4); s--; setTimeout(conta,1000); return; }
-    aviso(''); explosao = 1; tremor = 1; ruido(1.2, 500, 1);
-    const m = Math.min(innerWidth,innerHeight);
-    let melhor = 0;
-    for(const p of pessoas){
-      const c = paraTela((p.tronco.x1+p.tronco.x2)/2, (p.tronco.y1+p.tronco.y2)/2);
-      const dist = Math.hypot(c.x-innerWidth/2, c.y-innerHeight/2)/m;
-      melhor = Math.max(melhor, Math.round(60*Math.max(0,1-dist*.7)));
-    }
-    if(melhor) causarDano(melhor, innerWidth/2, innerHeight/2);
-  };
-  conta();
+  if(!granadas || voo || chao) return;
+  miraGranada = false; granadas--; hud();
+  voo = {t0: performance.now(), S: origemGranada(), T: {x: innerWidth/2, y: innerHeight/2}, dur: 900};
+  aviso('GRANADA!', 1200); bip(500,.15,.4);
+}
+function explodir(x, y){
+  explosao = 1; tremor = 1; ruido(1.2, 500, 1); bip(80,.4,.5); aviso('');
+  const R = raioExplosao(); let melhor = 0;
+  for(const p of pessoas){
+    const c = paraTela((p.tronco.x1+p.tronco.x2)/2, (p.tronco.y1+p.tronco.y2)/2);
+    melhor = Math.max(melhor, Math.round(70*Math.max(0, 1-Math.hypot(c.x-x, c.y-y)/R)));
+  }
+  if(melhor) causarDano(melhor, x, y);
 }
 
 /* ---------- levar dano (na etapa 3 virá do outro jogador) ---------- */
@@ -233,31 +241,67 @@ ARMAS.forEach((a,i)=>{ const b = document.createElement('button'); b.textContent
 $('fogo').onpointerdown = e => { $('fogo').setPointerCapture(e.pointerId); apertando = true; atirar(); };
 $('fogo').onpointerup = $('fogo').onpointercancel = () => apertando = false;
 $('recarga').onpointerdown = recarregar;
-$('granada').onpointerdown = lancarGranada;
+$('granada').onpointerdown = e => { if(!granadas || voo || chao) return; $('granada').setPointerCapture(e.pointerId); miraGranada = true; };
+$('granada').onpointerup = $('granada').onpointercancel = () => { if(miraGranada) lancarGranada(); };
 $('zoom').onpointerdown = () => { zoom = !zoom; hud(); };
 $('testar').onpointerdown = () => levarDano(20);
 document.addEventListener('touchmove', e=>e.preventDefault(), {passive:false});
 
 /* ---------- desenho ---------- */
 function caixa(x,y,w,h,r,cor){ g.fillStyle=cor; g.beginPath(); g.roundRect(x,y,w,h,r); g.fill(); }
+/* peças com gradiente metálico, polímero e madeira */
+function forma(pts, cor){ g.fillStyle=cor; g.beginPath(); g.moveTo(pts[0][0],pts[0][1]); for(const p of pts) g.lineTo(p[0],p[1]); g.closePath(); g.fill(); }
+function metal(x,y,w,h,r){ const gr=g.createLinearGradient(x,0,x+w,0); gr.addColorStop(0,'#1a1c20'); gr.addColorStop(.3,'#6d747e'); gr.addColorStop(.45,'#aab1ba'); gr.addColorStop(.7,'#4b5159'); gr.addColorStop(1,'#15171a'); g.fillStyle=gr; g.beginPath(); g.roundRect(x,y,w,h,r); g.fill(); }
+function polimero(x,y,w,h,r){ const gr=g.createLinearGradient(x,0,x+w,0); gr.addColorStop(0,'#0c0d0f'); gr.addColorStop(.4,'#34373d'); gr.addColorStop(1,'#0c0d0f'); g.fillStyle=gr; g.beginPath(); g.roundRect(x,y,w,h,r); g.fill(); }
+function madeira(pts){ const gr=g.createLinearGradient(-40,0,40,0); gr.addColorStop(0,'#3a2615'); gr.addColorStop(.45,'#9a6a40'); gr.addColorStop(1,'#3a2615'); g.fillStyle=gr; g.beginPath(); g.moveTo(pts[0][0],pts[0][1]); for(const p of pts) g.lineTo(p[0],p[1]); g.closePath(); g.fill(); }
+function mao(){ /* mão segurando a arma, por cima do cabo */
+  forma([[-64,80],[-52,10],[-34,-18],[-14,-26],[16,-26],[38,-14],[52,10],[60,80]],'#b5806a');
+  forma([[-34,-18],[-22,-36],[-4,-38],[-2,-18]],'#c99079');
+  forma([[-6,-36],[10,-34],[20,-18],[8,-12]],'#c99079');
+}
+function pistola(){
+  forma([[-22,-40],[22,-40],[26,-120],[-26,-120]],'#15171a');           // cabo
+  g.strokeStyle='#2c3036'; g.lineWidth=2;
+  for(let y=-112;y<-46;y+=9){ g.beginPath(); g.moveTo(-24,y); g.lineTo(24,y); g.stroke(); }
+  polimero(-30,-156,60,44,5);                                              // armação
+  metal(-26,-214,52,62,4);                                                 // corrediça
+  metal(-22,-230,44,14,3);
+  polimero(-8,-236,16,10,2);                                               // ponta do cano
+  g.fillStyle='#050505'; g.beginPath(); g.arc(0,-236,4,0,7); g.fill();
+  metal(-3,-160,6,20,2);                                                   // gatilho
+  g.strokeStyle='#15171a'; g.lineWidth=5; g.beginPath(); g.arc(0,-112,34,Math.PI*.1,Math.PI*.9); g.stroke();
+  mao();
+}
+function metralhadora(){
+  madeira([[-40,-40],[-36,-150],[-26,-160],[-20,-100],[-22,-40]]);      // coronha
+  polimero(-30,-170,60,96,10);                                            // receptor
+  polimero(-22,-232,44,40,5);
+  metal(-6,-280,12,130,2);                                                // cano
+  polimero(-20,-206,40,100,8);                                            // guarda-mão
+  g.strokeStyle='#23282a'; g.lineWidth=2;
+  for(let y=-196;y<-120;y+=12){ g.beginPath(); g.moveTo(-18,y); g.lineTo(18,y); g.stroke(); }
+  forma([[-16,-120],[16,-120],[14,-54],[24,-10],[6,-10],[-6,-54]],'#2e3a2f'); // carregador
+  forma([[-12,-100],[12,-100],[11,-70],[-11,-70]],'#3f4e40');
+  metal(-4,-292,8,18,1);                                                  // alça de mira
+  mao();
+}
+function rifle(){
+  madeira([[-38,0],[-34,-120],[-22,-160],[20,-160],[34,-120],[30,0]]);  // coronha
+  polimero(-26,-190,52,70,8);                                            // receptor
+  metal(-7,-440,14,260,3);                                               // cano longo
+  metal(-14,-240,28,64,12);                                              // luneta
+  g.fillStyle='#0a1a2a'; g.beginPath(); g.arc(0,-236,7,0,7); g.fill();
+  g.fillStyle='#0a1a2a'; g.beginPath(); g.arc(0,-184,7,0,7); g.fill();
+  polimero(-12,-120,24,60,5);                                            // empunhadura
+  mao();
+}
 function desenharArma(W,H){
-  const e = H/400;
-  g.save(); g.translate(W*.6 + recuo*14*e, H + recuo*22*e); g.scale(e,e); g.rotate(-.04*recuo);
-  g.translate(0,-10); g.transform(1,0,-.25,1,0,0);
-  if(atual===0){
-    caixa(-22,-95,44,110,8,'#24272c'); caixa(-28,-150,56,70,8,'#4a5059');
-    caixa(-18,-146,36,62,4,'#6b727d'); caixa(-4,-160,8,12,2,'#222');
-  }else if(atual===1){
-    caixa(-34,-120,68,140,10,'#2c3128'); caixa(-22,-190,44,80,6,'#4b5343');
-    caixa(-9,-235,18,55,4,'#23261f'); caixa(-70,-95,38,75,6,'#1d201a'); caixa(-6,-205,12,18,3,'#999');
-  }else{
-    caixa(-30,-110,60,130,12,'#5a4330'); caixa(-14,-250,28,150,6,'#2b2b2e');
-    caixa(-20,-170,40,70,18,'#111'); caixa(-9,-266,18,22,3,'#000');
-  }
+  const e = H/400, boca = [-236,-290,-445][atual];
+  g.save(); g.translate(W*.62 + recuo*10*e, H + recuo*18*e); g.scale(e,e); g.rotate(-.05*recuo);
+  if(atual===0) pistola(); else if(atual===1) metralhadora(); else rifle();
   if(flash>.4){
-    const y = [-175,-250,-280][atual];
     g.fillStyle='#ffd24a'; g.beginPath();
-    for(let i=0;i<16;i++){ const r = i%2?14:45*flash, a=i*Math.PI/8; g.lineTo(Math.cos(a)*r, y+Math.sin(a)*r); }
+    for(let i=0;i<16;i++){ const r = i%2?14:45*flash, a=i*Math.PI/8; g.lineTo(Math.cos(a)*r, boca+Math.sin(a)*r); }
     g.fill();
   }
   g.restore();
@@ -273,6 +317,33 @@ function desenhar(){
     g.fillStyle='#000'; g.beginPath(); g.rect(0,0,W,H); g.arc(W/2,H/2,H*.46,0,7,true); g.fill();
     g.strokeStyle='#000'; g.lineWidth=2; g.beginPath(); g.moveTo(W/2,0); g.lineTo(W/2,H); g.moveTo(0,H/2); g.lineTo(W,H/2); g.stroke();
   }else desenharArma(W,H);
+
+  /* granada: trajetória enquanto mira, voo e contagem no chão */
+  const T = {x:W/2, y:H/2}, R = raioExplosao();
+  if(miraGranada){
+    g.setLineDash([8,10]); g.strokeStyle='rgba(255,255,255,.9)'; g.lineWidth=3; g.beginPath();
+    for(let i=0;i<=30;i++){ const p = pontoArco(origemGranada(), T, i/30); i ? g.lineTo(p.x,p.y) : g.moveTo(p.x,p.y); }
+    g.stroke(); g.setLineDash([]);
+    g.strokeStyle='#f55'; g.lineWidth=3; g.beginPath(); g.arc(T.x,T.y,R,0,7); g.stroke();
+  }
+  if(voo){
+    const t = (performance.now()-voo.t0)/voo.dur;
+    if(t>=1){ chao = {x:voo.T.x, y:voo.T.y, t0:performance.now()}; voo = null; bipsFeitos = 0; }
+    else{
+      const p = pontoArco(voo.S, voo.T, t);
+      g.fillStyle='rgba(0,0,0,.35)'; g.beginPath(); g.ellipse(voo.T.x, voo.T.y, 14*(1-t*.5)+6, 6, 0, 0, 7); g.fill();
+      g.fillStyle='#2d3a2e'; g.beginPath(); g.arc(p.x,p.y,11,0,7); g.fill();
+      g.fillStyle='#8a8'; g.fillRect(p.x-3,p.y-16,6,6);
+    }
+  }
+  if(chao){
+    const passou = performance.now()-chao.t0, restante = Math.ceil((2500-passou)/1000);
+    g.fillStyle = Math.floor(passou/250)%2 ? '#f33' : '#900';
+    g.beginPath(); g.arc(chao.x,chao.y,12,0,7); g.fill();
+    g.fillStyle='#fff'; g.font='bold 22px sans-serif'; g.textAlign='center'; g.fillText(restante, chao.x, chao.y-22);
+    if(restante<=2 && restante!==bipsFeitos){ bipsFeitos = restante; bip(900,.1,.4); }
+    if(passou>=2500){ explodir(chao.x, chao.y); chao = null; }
+  }
 
   const mira = acertou(W/2,H/2);
   g.strokeStyle = mira ? '#f33' : '#fff'; g.lineWidth = 3;
